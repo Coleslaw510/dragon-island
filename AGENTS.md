@@ -7,6 +7,10 @@ landscape only, iPhone and iPad. The active app lives in `DragonIsland/`.
 Other folders (`server.py`, `nfl-stats`, `OpenHandsClient`,
 `dc-legacy-private-server`) are unrelated experiments.
 
+Everything below, including the hard rules, applies only to `DragonIsland/`.
+`OpenHandsClient/` is a separate app with its own conventions; do not apply the
+`DragonIsland` rules to it.
+
 ## Hard rules
 
 - Keep every `.swift` file under 250 lines. Check with
