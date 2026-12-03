@@ -118,36 +118,179 @@ def strip_edge_bands(rgb: np.ndarray, alpha: np.ndarray, zone: int = 64) -> np.n
     return out
 
 
-def strip_grid_lines(alpha: np.ndarray) -> np.ndarray:
-    """Erase full-length 1-3 px rules drawn on some sheets."""
+def axis_runs(flags: np.ndarray, max_len: int, expand: int = 1) -> list[tuple[int, int]]:
+    """Short True runs, widened by ``expand`` so a 1-2 px rule covers both edges."""
+    runs, start = [], None
+    for index, flag in enumerate(np.append(flags, False)):
+        if flag and start is None:
+            start = index
+        elif not flag and start is not None:
+            if index - start <= max_len:
+                runs.append((max(0, start - expand), min(len(flags), index + expand)))
+            start = None
+    return runs
+
+
+def strip_grid_lines(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """Erase thin rules and soft painted bands without cutting through sprites."""
     out = alpha.copy()
     height, width = out.shape
     solid = out > 0.45
 
-    def clear_runs(profile: np.ndarray, extent: int, vertical: bool) -> None:
-        hot = profile > 0.55 * extent
-        start = None
-        for index, flag in enumerate(np.append(hot, False)):
-            if flag and start is None:
-                start = index
-            elif not flag and start is not None:
-                if index - start <= 3:
-                    lo, hi = max(0, start - 1), min(len(profile), index + 1)
-                    if vertical:
-                        out[:, lo:hi] = 0.0
-                    else:
-                        out[lo:hi, :] = 0.0
-                start = None
+    columns = np.zeros(width, dtype=bool)
+    rows = np.zeros(height, dtype=bool)
+    for start, stop in axis_runs(solid.sum(axis=0) > 0.55 * height, 3):
+        columns[start:stop] = True
+    for start, stop in axis_runs(solid.sum(axis=1) > 0.55 * width, 3):
+        rows[start:stop] = True
 
-    clear_runs(solid.sum(axis=0), height, vertical=True)
-    clear_runs(solid.sum(axis=1), width, vertical=False)
+    # Soft beige rules never reach full occupancy.  Flag thin columns of warm,
+    # low-saturation background tone that stand out from their neighbours.
+    high, low = rgb.max(axis=2), rgb.min(axis=2)
+    saturation = (high - low) / np.maximum(high, 1.0)
+    warm = (saturation < 0.22) & (high - low > 5) & (rgb[..., 0] >= rgb[..., 1] + 3) \
+        & (rgb[..., 1] >= rgb[..., 2] + 3) & (high > 100)
+    tone = warm & (out > 0.15)
+
+    def add_soft_rules(profile: np.ndarray, target: np.ndarray) -> None:
+        for start, stop in axis_runs(profile >= 0.25, 3, expand=0):
+            inside = float(profile[start:stop].mean())
+            outside = np.concatenate((profile[max(0, start - 6):start],
+                                      profile[stop:min(len(profile), stop + 6)]))
+            baseline = float(outside.mean()) if outside.size else 0.0
+            if inside >= 2.0 * max(baseline, 0.01):
+                target[max(0, start - 1):min(len(target), stop + 1)] = True
+
+    add_soft_rules(tone.mean(axis=0), columns)
+    add_soft_rules(tone.mean(axis=1), rows)
+
+    # Clear only rule pixels that have no artwork on either side.  A rule that
+    # crosses a sprite is covered by neighbouring solid columns and survives.
+    protected = solid.copy()
+    protected[:, columns] = False
+    protected = ndi.binary_dilation(protected, iterations=2)
+    out[columns[None, :] & ~protected] = 0.0
+
+    protected = solid.copy()
+    protected[rows, :] = False
+    protected = ndi.binary_dilation(protected, iterations=2)
+
+    # A wide band can defeat the dilation above, so test each candidate row
+    # directly: artwork just above and below the same column means the band
+    # crosses a sprite and every pixel in that band must survive.
+    crossing = np.zeros_like(solid)
+    for start, stop in axis_runs(rows, len(rows), expand=0):
+        above = solid[max(0, start - 5):start].any(axis=0)
+        below = solid[stop:min(len(rows), stop + 5)].any(axis=0)
+        crossing[start:stop] = (above & below)[None, :]
+    out[rows[:, None] & ~protected & ~crossing] = 0.0
     return out
+
+
+def strip_dragon_labels(rgba: np.ndarray, alpha: np.ndarray) -> None:
+    """Remove titles and row labels that sit in the gaps between sprite rows."""
+    rows = detect_rows(alpha)
+    if not rows:
+        return
+    mask = alpha > 0.35
+    labels, count = ndi.label(mask)
+    if count == 0:
+        return
+    sizes = ndi.sum(mask, labels, range(1, count + 1))
+
+    def label_band(ys) -> int | None:
+        """Gap whose text row this component belongs to, if any."""
+        for index, (row_top, _) in enumerate(rows):
+            gap_start = 0 if index == 0 else rows[index - 1][1] + 1
+            if ys.start >= gap_start - 2 and ys.stop <= row_top + 9:
+                return index
+        return None
+
+    # Label whole components so glyphs that dip into a row are removed in one
+    # piece, while large artwork stays merged and is skipped by the area test.
+    for index, sl in enumerate(ndi.find_objects(labels)):
+        ys, xs = sl
+        area = int(sizes[index])
+        height = ys.stop - ys.start
+        if area < 30 or height < 7 or area >= 2500 or height >= 80:
+            continue
+        band = label_band(ys)
+        if band is None:
+            continue
+        if band == 0:
+            # Labels that dip into the first row stay left of the artwork.
+            margin = 115 if ys.stop > rows[0][0] else 140
+            if xs.start >= margin and ys.stop > rows[0][0] - 4:
+                continue
+        elif xs.start >= 140:
+            continue
+        core = labels[ys, xs] == index + 1
+        pixels = rgba[ys, xs][core].astype(np.float32)
+        high = pixels.max(axis=1)
+        saturation = ((high - pixels.min(axis=1)) / np.maximum(high, 1.0)).mean()
+        if saturation >= 0.55 or high.mean() >= 180:
+            continue
+        height, width = mask.shape
+        py0, py1 = max(0, ys.start - 3), min(height, ys.stop + 3)
+        px0, px1 = max(0, xs.start - 3), min(width, xs.stop + 3)
+        patch_core = labels[py0:py1, px0:px1] == index + 1
+        patch_alpha = alpha[py0:py1, px0:px1]
+        patch_color = rgba[py0:py1, px0:px1]
+        region = patch_core | (ndi.binary_dilation(patch_core, iterations=4) & (patch_alpha < 0.5))
+        patch_alpha[region] = 0.0
+        patch_color[region] = 0
+
+
+def strip_caption_labels(rgba: np.ndarray, alpha: np.ndarray, min_height: int = 80,
+                         art_area: int = 15000, max_area: int = 2500) -> None:
+    """Clear sheet titles printed in the space above each row of island art."""
+    rows = detect_rows(alpha, min_height)
+    if not rows:
+        return
+    mask = alpha > 0.35
+    labels, count = ndi.label(mask)
+    if count == 0:
+        return
+    sizes = ndi.sum(mask, labels, range(1, count + 1))
+    slices = ndi.find_objects(labels)
+    tops = []
+    for y0, y1 in rows:
+        art = [sl[0].start for i, sl in enumerate(slices)
+               if sizes[i] >= art_area and sl[0].stop > y0 and sl[0].start < y1]
+        tops.append(min(art) if art else y0)
+    regions = [(0, tops[0])]
+    regions += [(rows[i][1] + 1, tops[i + 1]) for i in range(len(rows) - 1)]
+    for y0, y1 in regions:
+        if y1 <= y0:
+            continue
+        labels, _ = ndi.label(alpha[y0:y1] > 0.35)
+        for index, sl in enumerate(ndi.find_objects(labels)):
+            ys, xs = sl
+            area = int((labels[ys, xs] == index + 1).sum())
+            height = ys.stop - ys.start
+            if area < 25 or area > max_area or height > 60:
+                continue
+            core = labels[ys, xs] == index + 1
+            pixels = rgba[y0 + ys.start:y0 + ys.stop, xs.start:xs.stop][core].astype(np.float32)
+            high = pixels.max(axis=1)
+            saturation = ((high - pixels.min(axis=1)) / np.maximum(high, 1.0)).mean()
+            if saturation >= 0.55 or high.mean() >= 180:
+                continue
+            height, width = labels.shape
+            py0, py1 = max(0, ys.start - 4), min(height, ys.stop + 4)
+            px0, px1 = max(0, xs.start - 4), min(width, xs.stop + 4)
+            patch_core = labels[py0:py1, px0:px1] == index + 1
+            patch_alpha = alpha[y0 + py0:y0 + py1, px0:px1]
+            patch_color = rgba[y0 + py0:y0 + py1, px0:px1]
+            region = patch_core | (ndi.binary_dilation(patch_core, iterations=6) & (patch_alpha < 0.5))
+            patch_alpha[region] = 0.0
+            patch_color[region] = 0
 
 
 def sheet_matte(asset_root: Path, relative_path: str) -> tuple[np.ndarray, np.ndarray]:
     rgb = read_rgb(asset_root / relative_path)
     rgba, alpha = build_matte(rgb)
-    return rgba, strip_grid_lines(strip_edge_bands(rgb, alpha))
+    return rgba, strip_grid_lines(rgb, strip_edge_bands(rgb, alpha))
 
 
 # --------------------------------------------------------------------------- #
@@ -307,7 +450,8 @@ def slice_animated(rgba: np.ndarray, alpha: np.ndarray, row_count: int, col_coun
 
 
 def slice_items(rgba: np.ndarray, alpha: np.ndarray, row_bands: list[tuple[int, int]],
-                cols_per_row: list[int], names_per_row: list[list[str]]) -> list:
+                cols_per_row: list[int], names_per_row: list[list[str]],
+                near_pad: int | None = None) -> list:
     """Tightly crop independent world/UI sprites, one per cell."""
     frames = []
     for row, ncols, names in zip(row_bands, cols_per_row, names_per_row):
@@ -320,7 +464,7 @@ def slice_items(rgba: np.ndarray, alpha: np.ndarray, row_bands: list[tuple[int, 
             box = (x0, row[0], x1 - x0 + 1, row[1] - row[0] + 1)
             rgb_box = paste_box(rgba, box)
             alpha_box = paste_box(alpha[..., None], box)[..., 0]
-            bbox = content_bbox(alpha_box, ITEM_MIN_AREA) or (0, 0, box[2], box[3])
+            bbox = content_bbox(alpha_box, ITEM_MIN_AREA, near_pad) or (0, 0, box[2], box[3])
             crop = (slice(max(0, bbox[1] - 4), min(box[3], bbox[3] + 4)),
                     slice(max(0, bbox[0] - 4), min(box[2], bbox[2] + 4)))
             frames.append((name, rgba_image(rgb_box[crop], alpha_box[crop])))
@@ -389,6 +533,7 @@ def export_dragons(asset_root: Path, manifest: dict) -> dict:
     for sheet in manifest["dragons"]["sheets"]:
         dragon_id = sheet["id"]
         rgba, alpha = sheet_matte(asset_root, sheet["file"])
+        strip_dragon_labels(rgba, alpha)
         frames, (width, height) = slice_animated(
             rgba, alpha, len(states), DRAGON_COLS,
             lambda row, col, did=dragon_id: f"dragon_{did}_{states[row]}_{col}",
@@ -426,6 +571,7 @@ def export_world(asset_root: Path, manifest: dict) -> dict:
 
     island = world_cfg["starter_island"]
     rgba, alpha = sheet_matte(asset_root, island["file"])
+    strip_caption_labels(rgba, alpha)
     island_frames, _ = slice_animated(
         rgba, alpha, 2, 3, lambda r, c: f"island_starter_{r * 3 + c}", min_row_height=80)
     island_names = save_frames(island_frames, "World")
@@ -451,7 +597,8 @@ def export_world(asset_root: Path, manifest: dict) -> dict:
     bands = rows_or_nominal(alpha, eggs_rows + build_rows, min_height=80)
     egg_names = [f"egg_{element}" for element in eggs["elements"]]
     save_frames(slice_items(rgba, alpha, bands[:eggs_rows], [eggs_cols] * eggs_rows,
-                            [egg_names[i:i + eggs_cols] for i in range(0, len(egg_names), eggs_cols)]), "World")
+                            [egg_names[i:i + eggs_cols] for i in range(0, len(egg_names), eggs_cols)],
+                            near_pad=5), "World")
     textures["eggs"].update(zip(eggs["elements"], egg_names))
     building_names = [f"building_{name}" for name in buildings["buildings"]]
     save_frames(slice_items(rgba, alpha, bands[eggs_rows:], [build_cols] * build_rows, [building_names]), "World")
@@ -550,18 +697,24 @@ def build_catalog(manifest: dict) -> dict:
         "texture": f"habitat_{element}",
         "capacity": seed["elements"][element]["habitatCapacity"],
         "buildCost": seed["elements"][element]["habitatCost"],
-        "unlockLevel": 1,
+        "unlockLevel": seed["elements"][element]["unlockLevel"],
+        "goldPerHour": seed["elements"][element]["goldPerHour"],
+        "goldCap": seed["elements"][element]["goldCap"],
     } for element in order]
 
     return {
         "schemaVersion": 1,
+        "economy": seed["economy"],
+        "startingResources": seed["startingResources"],
         "elementOrder": order,
         "elements": elements,
         "dragons": dragons,
         "habitats": habitats,
         "buildings": seed["buildings"],
+        "shopEggs": seed["shopEggs"],
         "starterLayout": seed["starterLayout"],
         "starterDragons": seed["starterDragons"],
+        "tutorialSteps": seed["tutorialSteps"],
     }
 
 

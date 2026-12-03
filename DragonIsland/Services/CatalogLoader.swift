@@ -20,6 +20,18 @@ enum CatalogLoader {
         try decode(SpriteManifest.self, named: "sprite_manifest", bundle: bundle)
     }
 
+    static func loadBreedingRules(bundle: Bundle = .main) throws -> BreedingRules {
+        try decode(BreedingRules.self, named: "breeding_rules", bundle: bundle)
+    }
+
+    static func loadBattleRules(bundle: Bundle = .main) throws -> BattleRules {
+        try decode(BattleRules.self, named: "battle_rules", bundle: bundle)
+    }
+
+    static func loadAchievements(bundle: Bundle = .main) throws -> AchievementCatalog {
+        try decode(AchievementCatalog.self, named: "achievements", bundle: bundle)
+    }
+
     private static func decode<T: Decodable>(_ type: T.Type, named name: String, bundle: Bundle) throws -> T {
         let url = bundle.url(forResource: name, withExtension: "json", subdirectory: "GameData")
             ?? bundle.url(forResource: name, withExtension: "json")

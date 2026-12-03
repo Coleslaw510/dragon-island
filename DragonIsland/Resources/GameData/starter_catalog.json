@@ -1,5 +1,8 @@
 {
   "schemaVersion": 1,
+  "economy": {
+    "habitatGoldBubbleFraction": 0.1
+  },
   "elementOrder": [
     "fire",
     "water",
@@ -234,6 +237,45 @@
       "baseAttack": 14,
       "baseDefense": 9,
       "baseSpeed": 13
+    },
+    {
+      "id": "emberling",
+      "displayName": "Emberling",
+      "element": "fire",
+      "rarity": "reward",
+      "actionName": "breathing_fire",
+      "spritePrefix": "dragon_blaze",
+      "baseHealth": 105,
+      "baseAttack": 13,
+      "baseDefense": 9,
+      "baseSpeed": 11,
+      "unlockAchievementID": "growing_book"
+    },
+    {
+      "id": "glaciera",
+      "displayName": "Glaciera",
+      "element": "ice",
+      "rarity": "reward",
+      "actionName": "frost_breath",
+      "spritePrefix": "dragon_frost",
+      "baseHealth": 112,
+      "baseAttack": 12,
+      "baseDefense": 11,
+      "baseSpeed": 9,
+      "unlockAchievementID": "kind_hatchery"
+    },
+    {
+      "id": "tidecaller",
+      "displayName": "Tidecaller",
+      "element": "water",
+      "rarity": "reward",
+      "actionName": "tidal_rush",
+      "spritePrefix": "dragon_tide",
+      "baseHealth": 108,
+      "baseAttack": 12,
+      "baseDefense": 10,
+      "baseSpeed": 10,
+      "unlockAchievementID": "wide_collection"
     }
   ],
   "habitats": [
@@ -244,7 +286,9 @@
       "texture": "habitat_fire",
       "capacity": 4,
       "buildCost": 350,
-      "unlockLevel": 1
+      "unlockLevel": 1,
+      "goldPerHour": 720,
+      "goldCap": 240
     },
     {
       "id": "habitat_water",
@@ -253,7 +297,9 @@
       "texture": "habitat_water",
       "capacity": 4,
       "buildCost": 350,
-      "unlockLevel": 1
+      "unlockLevel": 1,
+      "goldPerHour": 720,
+      "goldCap": 240
     },
     {
       "id": "habitat_earth",
@@ -262,7 +308,9 @@
       "texture": "habitat_earth",
       "capacity": 4,
       "buildCost": 400,
-      "unlockLevel": 1
+      "unlockLevel": 1,
+      "goldPerHour": 760,
+      "goldCap": 260
     },
     {
       "id": "habitat_air",
@@ -271,7 +319,9 @@
       "texture": "habitat_air",
       "capacity": 4,
       "buildCost": 400,
-      "unlockLevel": 1
+      "unlockLevel": 1,
+      "goldPerHour": 760,
+      "goldCap": 260
     },
     {
       "id": "habitat_lightning",
@@ -280,7 +330,9 @@
       "texture": "habitat_lightning",
       "capacity": 4,
       "buildCost": 450,
-      "unlockLevel": 1
+      "unlockLevel": 2,
+      "goldPerHour": 800,
+      "goldCap": 280
     },
     {
       "id": "habitat_plant",
@@ -289,7 +341,9 @@
       "texture": "habitat_plant",
       "capacity": 4,
       "buildCost": 450,
-      "unlockLevel": 1
+      "unlockLevel": 1,
+      "goldPerHour": 800,
+      "goldCap": 280
     },
     {
       "id": "habitat_ice",
@@ -298,7 +352,9 @@
       "texture": "habitat_ice",
       "capacity": 4,
       "buildCost": 500,
-      "unlockLevel": 1
+      "unlockLevel": 2,
+      "goldPerHour": 840,
+      "goldCap": 300
     },
     {
       "id": "habitat_light",
@@ -307,7 +363,9 @@
       "texture": "habitat_light",
       "capacity": 4,
       "buildCost": 550,
-      "unlockLevel": 1
+      "unlockLevel": 3,
+      "goldPerHour": 840,
+      "goldCap": 300
     },
     {
       "id": "habitat_metal",
@@ -316,7 +374,9 @@
       "texture": "habitat_metal",
       "capacity": 4,
       "buildCost": 550,
-      "unlockLevel": 1
+      "unlockLevel": 4,
+      "goldPerHour": 880,
+      "goldCap": 320
     },
     {
       "id": "habitat_star",
@@ -325,7 +385,9 @@
       "texture": "habitat_star",
       "capacity": 4,
       "buildCost": 600,
-      "unlockLevel": 1
+      "unlockLevel": 5,
+      "goldPerHour": 880,
+      "goldCap": 320
     }
   ],
   "buildings": [
@@ -339,7 +401,8 @@
         1,
         1
       ],
-      "description": "Hatches eggs into new dragons."
+      "description": "Hatches eggs into new dragons.",
+      "unlockLevel": 1
     },
     {
       "id": "food_farm",
@@ -351,7 +414,12 @@
         1,
         1
       ],
-      "description": "Grows food for hungry dragons."
+      "description": "Grows food for hungry dragons.",
+      "growSeconds": 300,
+      "harvestFood": 100,
+      "plantCost": 20,
+      "sproutFraction": 0.4,
+      "unlockLevel": 1
     },
     {
       "id": "breeding_corral",
@@ -363,7 +431,8 @@
         1,
         1
       ],
-      "description": "Pairs two dragons for breeding."
+      "description": "Pairs two dragons for breeding.",
+      "unlockLevel": 1
     },
     {
       "id": "breeding_den",
@@ -375,7 +444,8 @@
         1,
         1
       ],
-      "description": "A cozy den for breeding pairs."
+      "description": "A cozy den for breeding pairs.",
+      "unlockLevel": 3
     },
     {
       "id": "incubator_hatchery",
@@ -387,53 +457,131 @@
         1,
         1
       ],
-      "description": "Speeds up egg incubation."
+      "description": "Speeds up egg incubation.",
+      "unlockLevel": 5
     }
   ],
   "starterLayout": [
     {
-      "kind": "habitat",
-      "definitionID": "habitat_fire",
-      "tileX": 3,
-      "tileY": 2
-    },
-    {
-      "kind": "habitat",
-      "definitionID": "habitat_plant",
-      "tileX": 1,
-      "tileY": 3
-    },
-    {
-      "kind": "building",
-      "definitionID": "food_farm",
-      "tileX": 5,
-      "tileY": 4
-    },
-    {
       "kind": "building",
       "definitionID": "hatchery",
-      "tileX": 2,
-      "tileY": 5
-    },
-    {
-      "kind": "building",
-      "definitionID": "breeding_corral",
-      "tileX": 6,
-      "tileY": 2
+      "tileX": 3,
+      "tileY": 3
     }
   ],
-  "starterDragons": [
+  "starterDragons": [],
+  "startingResources": {
+    "gold": 1500,
+    "food": 400,
+    "gems": 25
+  },
+  "shopEggs": [
     {
-      "definitionID": "blaze",
-      "level": 2,
-      "tileX": 3,
-      "tileY": 2
+      "element": "fire",
+      "dragonID": "blaze",
+      "cost": 150,
+      "unlockLevel": 1,
+      "hatchSeconds": 10
     },
     {
-      "definitionID": "fern",
-      "level": 1,
-      "tileX": 1,
-      "tileY": 3
+      "element": "water",
+      "dragonID": "tide",
+      "cost": 200,
+      "unlockLevel": 1,
+      "hatchSeconds": 300
+    },
+    {
+      "element": "earth",
+      "dragonID": "pebble",
+      "cost": 200,
+      "unlockLevel": 1,
+      "hatchSeconds": 300
+    },
+    {
+      "element": "air",
+      "dragonID": "breeze",
+      "cost": 220,
+      "unlockLevel": 1,
+      "hatchSeconds": 360
+    },
+    {
+      "element": "lightning",
+      "dragonID": "spark",
+      "cost": 260,
+      "unlockLevel": 2,
+      "hatchSeconds": 420
+    },
+    {
+      "element": "plant",
+      "dragonID": "fern",
+      "cost": 240,
+      "unlockLevel": 1,
+      "hatchSeconds": 360
+    },
+    {
+      "element": "ice",
+      "dragonID": "frost",
+      "cost": 300,
+      "unlockLevel": 2,
+      "hatchSeconds": 480
+    },
+    {
+      "element": "light",
+      "dragonID": "gleam",
+      "cost": 340,
+      "unlockLevel": 3,
+      "hatchSeconds": 540
+    },
+    {
+      "element": "metal",
+      "dragonID": "rivet",
+      "cost": 360,
+      "unlockLevel": 4,
+      "hatchSeconds": 600
+    },
+    {
+      "element": "star",
+      "dragonID": "twinkle",
+      "cost": 400,
+      "unlockLevel": 5,
+      "hatchSeconds": 600
+    }
+  ],
+  "tutorialSteps": [
+    {
+      "id": "open_shop",
+      "text": "Open the Shop",
+      "targetID": "shop"
+    },
+    {
+      "id": "buy_habitat",
+      "text": "Buy a Fire Habitat and place it",
+      "targetID": "habitat_fire"
+    },
+    {
+      "id": "buy_egg",
+      "text": "Buy a Fire Egg",
+      "targetID": "egg_fire"
+    },
+    {
+      "id": "hatch_egg",
+      "text": "Hatch your egg",
+      "targetID": "hatchery"
+    },
+    {
+      "id": "place_dragon",
+      "text": "Place your dragon",
+      "targetID": "habitat_fire"
+    },
+    {
+      "id": "build_farm",
+      "text": "Build a Farm",
+      "targetID": "food_farm"
+    },
+    {
+      "id": "feed_dragon",
+      "text": "Feed your dragon",
+      "targetID": "feed"
     }
   ]
 }

@@ -4,41 +4,53 @@ import SpriteKit
 /// camera and input; this builder is purely about turning records into nodes.
 enum IslandWorldBuilder {
     static func makeNode(state: IslandSaveState, catalog: GameCatalog,
-                         grid: IslandGrid, loader: SpriteSheetLoader) -> SKNode {
+                         rules: BreedingRules, grid: IslandGrid, loader: SpriteSheetLoader,
+                         now: Date = .now) -> SKNode {
         let root = SKNode()
         root.name = "placements"
 
         for placed in state.placedBuildings.sorted(by: drawOrder) {
-            guard let name = textureName(for: placed, catalog: catalog),
-                  let texture = loader.texture(named: name) else { continue }
-            let node = makeBuildingNode(placed: placed, texture: texture, grid: grid)
+            guard let node = makePlacementNode(placed: placed, state: state, catalog: catalog,
+                                               rules: rules, grid: grid, loader: loader, now: now)
+            else { continue }
             root.addChild(node)
         }
 
         for dragon in state.ownedDragons.sorted(by: { $0.tileX + $0.tileY < $1.tileX + $1.tileY }) {
             guard let definition = catalog.dragon(dragon.definitionID) else { continue }
-            let frames = loader.frames(forDragon: definition.id, state: .idle)
+            let frames = loader.frames(forDragon: definition.id,
+                                       spritePrefix: definition.spritePrefix, state: .idle)
             guard let first = frames.first else { continue }
-            root.addChild(makeDragonNode(dragon: dragon, frames: frames, first: first, grid: grid))
+            root.addChild(
+                DragonNodeFactory.makeNode(dragon: dragon, frames: frames, first: first,
+                                           grid: grid, rules: rules)
+            )
         }
         return root
     }
 
-    static func textureName(for placed: PlacedBuilding, catalog: GameCatalog) -> String? {
+    static func textureName(for placed: PlacedBuilding, catalog: GameCatalog,
+                            stage: FarmStage = .empty) -> String? {
         switch placed.kind {
         case .habitat:
             return catalog.habitat(placed.definitionID)?.texture
         case .building:
             return catalog.building(placed.definitionID)?.texture
         case .farm:
-            return "farm_ready_to_harvest"
+            return stage.textureName
         }
     }
 
     // MARK: - Nodes
 
-    private static func makeBuildingNode(placed: PlacedBuilding, texture: SKTexture,
-                                         grid: IslandGrid) -> SKNode {
+    private static func makePlacementNode(placed: PlacedBuilding, state: IslandSaveState,
+                                          catalog: GameCatalog, rules: BreedingRules,
+                                          grid: IslandGrid, loader: SpriteSheetLoader,
+                                          now: Date) -> SKNode? {
+        let stage = FarmGrowth.stage(for: placed, catalog: catalog, now: now)
+        guard let name = textureName(for: placed, catalog: catalog, stage: stage),
+              let texture = loader.texture(named: name) else { return nil }
+
         let width = grid.tileWidth * widthFactor(for: placed.kind)
         let height = width * texture.size().height / max(texture.size().width, 1)
         let node = SKSpriteNode(texture: texture)
@@ -49,36 +61,95 @@ enum IslandWorldBuilder {
         node.name = placed.id.uuidString
         node.addChild(shadow(width: width * 0.62, height: grid.tileHeight * 0.18,
                              y: -height * 0.08))
+
+        switch placed.kind {
+        case .habitat:
+            scheduleHabitat(placed, state: state, catalog: catalog, node: node,
+                            grid: grid, loader: loader, now: now)
+        case .farm:
+            scheduleFarm(placed, stage: stage, catalog: catalog, node: node,
+                         grid: grid, loader: loader, now: now)
+        case .building:
+            EggOverlay.attach(to: node, placed: placed, state: state, rules: rules,
+                              grid: grid, loader: loader, now: now)
+        }
         return node
     }
 
-    private static func makeDragonNode(dragon: OwnedDragon, frames: [SKTexture], first: SKTexture,
-                                       grid: IslandGrid) -> SKNode {
-        let width = grid.tileWidth * 0.68
-        let height = width * first.size().height / max(first.size().width, 1)
-        let node = SKSpriteNode(texture: first)
-        node.size = CGSize(width: width, height: height)
-        node.anchorPoint = CGPoint(x: 0.5, y: 0.12)
-        node.position = grid.position(for: dragon.tile)
-        node.position.y += grid.tileHeight * 0.16
-        node.zPosition = depth(for: dragon.tile) + 6
-        node.name = dragon.id.uuidString
+    private static func scheduleHabitat(_ placed: PlacedBuilding, state: IslandSaveState,
+                                        catalog: GameCatalog, node: SKSpriteNode,
+                                        grid: IslandGrid, loader: SpriteSheetLoader, now: Date) {
+        guard let status = IslandEconomy.status(
+            for: placed, state: state, catalog: catalog, now: now,
+            bubbleFraction: catalog.economy.habitatGoldBubbleFraction
+        ) else { return }
+        if status.showsBubble {
+            addIndicator("indicator_gold_coin_bubble", to: node, grid: grid, loader: loader)
+        } else if let delay = status.secondsUntilBubble {
+            node.run(.sequence([
+                .wait(forDuration: delay + 0.5),
+                .run { [weak node] in
+                    guard let node else { return }
+                    addIndicator("indicator_gold_coin_bubble", to: node, grid: grid, loader: loader)
+                },
+            ]), withKey: "goldReady")
+        }
+    }
 
-        // Sheets face right; mirror every second dragon so the island reads
-        // naturally without hand-editing any art.
-        if dragon.tileX % 2 == 1 {
-            node.xScale = -1
+    private static func scheduleFarm(_ placed: PlacedBuilding, stage: FarmStage,
+                                     catalog: GameCatalog, node: SKSpriteNode,
+                                     grid: IslandGrid, loader: SpriteSheetLoader, now: Date) {
+        guard let definition = catalog.building(placed.definitionID), definition.isFarm else { return }
+        if stage == .ready {
+            addIndicator("indicator_food_harvest_bubble", to: node, grid: grid, loader: loader)
+            return
         }
-        if frames.count > 1 {
-            let animate = SKAction.animate(with: frames, timePerFrame: 0.18)
-            node.run(.repeatForever(animate), withKey: "idle")
+        let transitions = FarmGrowth.pendingTransitions(plantedAt: placed.plantedAt,
+                                                        definition: definition, now: now)
+        guard !transitions.isEmpty else { return }
+
+        var actions: [SKAction] = []
+        var previous: TimeInterval = 0
+        for transition in transitions {
+            actions.append(.wait(forDuration: max(0, transition.delay - previous)))
+            previous = transition.delay
+            actions.append(.run { [weak node] in
+                guard let node else { return }
+                applyFarmStage(transition.stage, to: node, placed: placed, catalog: catalog,
+                               grid: grid, loader: loader)
+            })
         }
-        let bob = SKAction.sequence([
-            .moveBy(x: 0, y: 3, duration: 1.1),
-            .moveBy(x: 0, y: -3, duration: 1.1),
-        ])
-        node.run(.repeatForever(bob), withKey: "bob")
-        return node
+        node.run(.sequence(actions), withKey: "farmGrowth")
+    }
+
+    private static func applyFarmStage(_ stage: FarmStage, to node: SKSpriteNode,
+                                       placed: PlacedBuilding, catalog: GameCatalog,
+                                       grid: IslandGrid, loader: SpriteSheetLoader) {
+        guard let name = textureName(for: placed, catalog: catalog, stage: stage),
+              let texture = loader.texture(named: name) else { return }
+        node.texture = texture
+        let width = grid.tileWidth * widthFactor(for: placed.kind)
+        node.size = CGSize(width: width, height: width * texture.size().height / max(texture.size().width, 1))
+        if stage == .ready {
+            addIndicator("indicator_food_harvest_bubble", to: node, grid: grid, loader: loader)
+        }
+    }
+
+    private static func addIndicator(_ name: String, to node: SKSpriteNode,
+                                     grid: IslandGrid, loader: SpriteSheetLoader) {
+        guard node.childNode(withName: name) == nil,
+              let texture = loader.texture(named: name) else { return }
+        let width = grid.tileWidth * 0.34
+        let sprite = SKSpriteNode(texture: texture)
+        sprite.size = CGSize(width: width, height: width * texture.size().height / max(texture.size().width, 1))
+        sprite.position = CGPoint(x: 0, y: node.size.height * 0.82)
+        sprite.zPosition = 8
+        sprite.name = name
+        sprite.run(.repeatForever(.sequence([
+            .moveBy(x: 0, y: 4, duration: 0.9),
+            .moveBy(x: 0, y: -4, duration: 0.9),
+        ])), withKey: "bob")
+        node.addChild(sprite)
     }
 
     private static func shadow(width: CGFloat, height: CGFloat, y: CGFloat) -> SKShapeNode {

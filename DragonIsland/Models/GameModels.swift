@@ -23,6 +23,7 @@ struct DragonDefinition: Codable, Identifiable, Hashable, Sendable {
     let baseAttack: Int
     let baseDefense: Int
     let baseSpeed: Int
+    let unlockAchievementID: String?
 }
 
 /// A dragon the player owns.  Definition data stays in JSON; this record only
@@ -55,6 +56,8 @@ struct PlacedBuilding: Codable, Identifiable, Hashable, Sendable {
     var level: Int
     var element: ElementType?
     var placedAt: Date
+    var lastCollectedAt: Date? = nil
+    var plantedAt: Date? = nil
 
     var tile: TileCoordinate { TileCoordinate(x: tileX, y: tileY) }
 }
@@ -64,8 +67,6 @@ struct ResourceState: Codable, Hashable, Sendable {
     var food: Int
     var gems: Int
     var xp: Int
-
-    static let starter = ResourceState(gold: 750, food: 400, gems: 25, xp: 0)
 
     enum Kind: String, Codable, CaseIterable, Sendable {
         case gold, food, gems, xp
@@ -110,6 +111,18 @@ struct IslandSaveState: Codable, Hashable, Sendable {
     var lastCollectionAt: Date
     var unlockedElements: [ElementType]
     var didCompleteTutorial: Bool
+    var tutorialStepID: String? = nil
+    var breedingSessions: [BreedingSession]? = nil
+    var eggs: [DragonEgg]? = nil
+    var dragonsHatched: Int? = nil
+    var breedingsCompleted: Int? = nil
+    var battleWins: Int? = nil
+    var battlesFought: Int? = nil
+    var completedAchievementIDs: [String]? = nil
+    var grantedRewardDragonIDs: [String]? = nil
+    var soundEnabled: Bool? = nil
+    var unlockedGridColumns: Int? = nil
+    var unlockedGridRows: Int? = nil
 
     func habitat(for element: ElementType) -> PlacedBuilding? {
         placedBuildings.first { $0.kind == .habitat && $0.element == element }
