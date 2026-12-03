@@ -8,11 +8,20 @@ final class ChatStore: ObservableObject {
     @Published var pending: [MessageItem] = []
     @Published var isLive = false
     @Published private(set) var isLoading = true
+    /// Set when both the app server and the runtime had no history for an old
+    /// conversation. The empty state then offers a retry instead of "Say hello".
+    @Published private(set) var historyUnavailable = false
     @Published private(set) var isSending = false
     @Published var isWorking = false
+    /// Last moment any event arrived, used to spot a stale "running" status.
+    @Published var lastSignal = Date.distantPast
     @Published var retryCount = 0
     @Published var errorMessage: String?
     @Published var failedText: String?
+    @Published var failedAttachments: [PendingAttachment] = []
+    /// The newest stored transcript, shown until fresh history arrives.
+    var cachedHistory: [MessageItem]
+
     /// When the current agent turn started, or nil when idle.
     @Published var turnStart: Date?
     /// When the last agent turn ended, used to measure build time.
@@ -37,6 +46,7 @@ final class ChatStore: ObservableObject {
 
     init(conversation: Conversation) {
         self.conversation = conversation
+        self.cachedHistory = ChatHistoryStore.load(conversation.id)
     }
 
     func start(app: AppStore) {
@@ -71,58 +81,6 @@ final class ChatStore: ObservableObject {
             pollTask?.cancel()
             pollTask = nil
             isLive = false
-        }
-    }
-
-    func send(_ text: String) {
-        let content = text.trimmed
-        guard !content.isEmpty, let app else { return }
-        let placeholder = MessageItem(
-            id: "pending-\(UUID().uuidString)",
-            role: "user",
-            text: content,
-            timestamp: Date(),
-            isPending: true
-        )
-        pending.append(placeholder)
-        conversation.executionStatus = "running"
-        isSending = true
-        errorMessage = nil
-        failedText = nil
-        if turnStart == nil { turnStart = placeholder.timestamp }
-        rebuild()
-
-        Task {
-            do {
-                try await post(content, app: app)
-                markSent(placeholder)
-                pollSoon()
-            } catch {
-                pending.removeAll { $0.id == placeholder.id }
-                rebuild()
-                errorMessage = error.localizedDescription
-                failedText = content
-            }
-            isSending = false
-        }
-    }
-
-    private func post(_ content: String, app: AppStore) async throws {
-        do {
-            try await app.sendMessage(conversationId: conversation.id, text: content)
-        } catch {
-            guard let key = conversation.sessionApiKey,
-                  let base = RuntimeURL.resolve(
-                    conversation: conversation,
-                    serverBase: app.baseURL,
-                    override: app.runtimeOverride
-                  ) else { throw error }
-            try await RuntimeClient.send(
-                base: base,
-                conversationId: conversation.id,
-                sessionKey: key,
-                text: content
-            )
         }
     }
 
@@ -166,12 +124,13 @@ final class ChatStore: ObservableObject {
         if let updated = try? await app.latestConversation(id: conversation.id) {
             conversation = updated
         }
-        await loadHistory()
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectAttempt = 0
         retryCount = 0
         runtimeFailures = 0
+        // A pull to refresh is a user action, so give a blocked runtime one try.
+        await loadHistory()
         stream.stop()
         isLive = false
         connect()
@@ -179,34 +138,31 @@ final class ChatStore: ObservableObject {
 
     private func bootstrap() async {
         isLoading = true
+        seedFromCache()
         if let app, let updated = try? await app.latestConversation(id: conversation.id) {
             conversation = updated
         }
         guard active else { return }
-        if let app, let items = try? await app.events(conversationId: conversation.id) {
-            ingestBatch(items)
-        }
+        await loadHistory()
         isLoading = false
         connect()
-
-        // Sandbox history is only reachable when the runtime port is open.
-        // Load it after the first paint so the screen is never blocked on it.
-        if timeline.isEmpty {
-            Task { [weak self] in
-                guard let self else { return }
-                let items = await self.runtimeEvents(limit: 400)
-                guard self.active, !items.isEmpty else { return }
-                self.ingestBatch(items)
-            }
-        }
     }
 
-    private func loadHistory() async {
-        guard let app else { return }
-        let items = (try? await app.events(conversationId: conversation.id)) ?? []
-        ingestBatch(items)
-        guard items.isEmpty else { return }
-        let deep = await runtimeEvents(limit: 400)
-        ingestBatch(deep)
+    // MARK: - Helpers for extensions
+
+    func noteSending(_ sending: Bool) {
+        isSending = sending
+    }
+
+    func noteHistoryUnavailable(_ unavailable: Bool) {
+        if historyUnavailable != unavailable { historyUnavailable = unavailable }
+    }
+
+    /// Records that the agent is active. Debounced so a burst of streamed
+    /// events does not republish the whole chat.
+    func noteSignal() {
+        let now = Date()
+        guard lastSignal == .distantPast || now.timeIntervalSince(lastSignal) > 0.4 else { return }
+        lastSignal = now
     }
 }

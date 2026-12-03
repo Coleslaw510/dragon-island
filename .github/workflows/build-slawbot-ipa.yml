@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-slawbot-${{ github.ref }}
@@ -81,3 +81,21 @@ jobs:
           path: OpenHandsClient/build/SlawBot-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      # Publish the newest IPA to a `latest` release so the phone can always
+      # grab it from one stable link:
+      #   https://github.com/<owner>/<repo>/releases/latest/download/SlawBot-unsigned.ipa
+      - name: Publish IPA to latest release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -f build/SlawBot-unsigned.ipa
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest build/SlawBot-unsigned.ipa --clobber
+          else
+            gh release create latest build/SlawBot-unsigned.ipa \
+              --title "SlawBot latest" \
+              --notes "Unsigned SlawBot build from $GITHUB_SHA" \
+              --latest
+          fi

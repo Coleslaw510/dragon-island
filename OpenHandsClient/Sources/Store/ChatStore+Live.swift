@@ -76,8 +76,10 @@ extension ChatStore {
     }
 
     /// Fetches once right away, so a reply after a send shows up quickly.
+    /// When the live stream is up, one fetch is enough; the socket delivers
+    /// the rest and a disconnect starts the polling loop.
     func pollSoon() {
-        startFallbackPolling()
+        if !isLive { startFallbackPolling() }
         Task { await pollOnce() }
     }
 
@@ -93,9 +95,34 @@ extension ChatStore {
         } else if let fetched = try? await app.events(conversationId: conversation.id) {
             items = fetched
         }
-        if items.isEmpty {
-            items = await runtimeEvents(limit: 200)
+        // The app server can mirror the user's line without the reply, so an
+        // empty page is not the only case that needs the runtime. Read it
+        // whenever the newest user line has no reply after it.
+        if items.isEmpty || !hasReply(items) {
+            items += await runtimeEvents(limit: 120)
         }
         ingestBatch(items)
+    }
+
+    /// True when the page has no unanswered user message. A page with only a
+    /// reply, or only tool traffic, needs no runtime top-up.
+    private func hasReply(_ items: [[String: Any]]) -> Bool {
+        var lastUser: Date?
+        var lastReply: Date?
+        for json in items {
+            guard let event = RawEvent(json: json), !event.isHidden else { continue }
+            if event.isMessage, event.role == "user" {
+                if lastUser == nil || event.timestamp > (lastUser ?? .distantPast) {
+                    lastUser = event.timestamp
+                }
+            } else if event.isMessage || event.humanText != nil {
+                if lastReply == nil || event.timestamp > (lastReply ?? .distantPast) {
+                    lastReply = event.timestamp
+                }
+            }
+        }
+        guard let user = lastUser else { return true }
+        guard let reply = lastReply else { return false }
+        return reply >= user
     }
 }

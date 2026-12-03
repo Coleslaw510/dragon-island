@@ -62,6 +62,7 @@ struct ThinkingIndicator: View {
 
 struct ChatHeader: View {
     let conversation: Conversation
+    var activityLine: String = ""
 
     var body: some View {
         HStack(spacing: 9) {
@@ -73,9 +74,14 @@ struct ChatHeader: View {
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     StatusDot(status: conversation.status, size: 5, pulse: true)
-                    Text(conversation.status.label)
+                    Text(activityLine.isEmpty ? conversation.status.label : activityLine)
                         .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Theme.statusColor(conversation.status))
+                        .foregroundStyle(
+                            activityLine.isEmpty
+                                ? Theme.statusColor(conversation.status)
+                                : Theme.textSecondary
+                        )
+                        .lineLimit(1)
                 }
             }
         }

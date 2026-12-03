@@ -10,6 +10,9 @@ extension ChatStore {
 
         for json in jsonItems {
             guard let event = RawEvent(json: json) else { continue }
+            if !event.isHidden, abs(event.timestamp.timeIntervalSinceNow) < 60 {
+                noteSignal()
+            }
             if let reported = event.executionStatus { status = reported }
             guard !event.isHidden, events[event.id] == nil else { continue }
 
@@ -21,10 +24,10 @@ extension ChatStore {
             if event.isMessage, event.role == "user" {
                 pendingChanged = removePending(matching: event.text) || pendingChanged
             }
-            if event.source == "user" || event.isAction {
-                status = "running"
-            } else if event.isMessage, event.role == "assistant" {
+            if event.isFinishAction || (event.isMessage && event.role == "assistant") {
                 status = "finished"
+            } else if event.source == "user" || event.isAction {
+                status = "running"
             }
             if event.timestamp > (lastEventTimestamp ?? .distantPast) {
                 lastEventTimestamp = event.timestamp
@@ -38,6 +41,9 @@ extension ChatStore {
         if changed || pendingChanged {
             rebuild()
         }
+        if changed {
+            persistHistory()
+        }
     }
 
     func ingest(_ json: [String: Any]) {
@@ -47,24 +53,29 @@ extension ChatStore {
     /// Reads events straight from the sandbox runtime. Used when the server
     /// returns no history, which happens on deployments that do not mirror
     /// events into the app server store.
-    func runtimeEvents(limit: Int) async -> [[String: Any]] {
+    ///
+    /// `full` ignores the cursor. `oldest` reads from the start of the
+    /// conversation in time order, which is where the user's own messages are.
+    func runtimeEvents(limit: Int, full: Bool = false, oldest: Bool = false) async -> [[String: Any]] {
         guard runtimeFailures < 3,
               let app,
               let key = conversation.sessionApiKey, !key.isEmpty,
               let base = RuntimeURL.resolve(
-                conversation: conversation,
-                serverBase: app.baseURL,
-                override: app.runtimeOverride
+                  conversation: conversation,
+                  serverBase: app.baseURL,
+                  override: app.runtimeOverride
               ) else {
             return []
         }
+        let since = full || oldest ? nil : lastEventTimestamp
         do {
             let items = try await RuntimeClient.events(
                 base: base,
                 conversationId: conversation.id,
                 sessionKey: key,
                 limit: limit,
-                since: lastEventTimestamp
+                since: since,
+                recent: !oldest
             )
             runtimeFailures = 0
             return items
@@ -87,9 +98,11 @@ extension ChatStore {
             canChat: conversation.status.canChat,
             isExecuting: conversation.isExecuting,
             turnStart: turnStart,
-            durations: replyDurations
+            durations: replyDurations,
+            lastSignal: lastSignal
         )
-        if output.items != timeline { timeline = output.items }
+        let items = mergeCached(output.items)
+        if items != timeline { timeline = items }
         if output.isWorking != isWorking { isWorking = output.isWorking }
         updateTurn(from: output)
     }
@@ -124,9 +137,11 @@ extension ChatStore {
             canChat: conversation.status.canChat,
             isExecuting: conversation.isExecuting,
             turnStart: nil,
-            durations: replyDurations
+            durations: replyDurations,
+            lastSignal: lastSignal
         )
-        if output.items != timeline { timeline = output.items }
+        let items = mergeCached(output.items)
+        if items != timeline { timeline = items }
     }
 
     private func lastAssistantId() -> String? {
@@ -148,15 +163,26 @@ extension ChatStore {
             isPending: false
         )
         rebuild()
+        persistHistory()
     }
 
     @discardableResult
     func removePending(matching text: String?) -> Bool {
         guard let text = text?.trimmed, !text.isEmpty,
-              let index = pending.firstIndex(where: { $0.text.trimmed == text }) else {
+              let index = pending.firstIndex(where: { sameTurn($0.text, text) }) else {
             return false
         }
         pending.remove(at: index)
         return true
+    }
+
+    /// The server echo often differs by blank lines or a wrapped attachment
+    /// list, so match on a normalized prefix.
+    private func sameTurn(_ local: String, _ remote: String) -> Bool {
+        let left = local.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let right = remote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        if left == right || right.hasPrefix(left) || left.hasPrefix(right) { return true }
+        return left.count > 24 && (right.contains(left) || left.contains(right))
     }
 }

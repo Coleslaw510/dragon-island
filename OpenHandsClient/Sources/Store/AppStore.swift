@@ -180,9 +180,23 @@ final class AppStore: ObservableObject {
         try await client.sendMessage(conversationId: conversationId, text: text)
     }
 
-    func events(conversationId: String, since: Date? = nil) async throws -> [[String: Any]] {
+    func sendMessage(conversationId: String, blocks: [[String: Any]]) async throws {
         guard let client else { throw APIError.badURL }
-        return try await client.events(conversationId: conversationId, limit: 100, since: since)
+        try await client.sendMessage(conversationId: conversationId, blocks: blocks)
+    }
+
+    func events(
+        conversationId: String,
+        since: Date? = nil,
+        recent: Bool = false
+    ) async throws -> [[String: Any]] {
+        guard let client else { throw APIError.badURL }
+        return try await client.events(
+            conversationId: conversationId,
+            limit: 100,
+            since: since,
+            recent: recent
+        )
     }
 
     func loadSettings() async {

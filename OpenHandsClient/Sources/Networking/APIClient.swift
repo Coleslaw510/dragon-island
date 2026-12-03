@@ -106,21 +106,59 @@ struct APIClient {
     }
 
     func sendMessage(conversationId: String, text: String) async throws {
+        try await sendMessage(
+            conversationId: conversationId,
+            blocks: [MessagePayload.textBlock(text)]
+        )
+    }
+
+    func sendMessage(conversationId: String, blocks: [[String: Any]]) async throws {
         let body: [String: Any] = [
             "role": "user",
-            "content": [["type": "text", "text": text]],
+            "content": blocks,
             "run": true
         ]
         _ = try await perform(
             "POST",
             "api/v1/app-conversations/\(conversationId)/send-message",
             json: body,
-            timeout: 60
+            timeout: blocks.count > 1 ? 120 : 60
         )
     }
 
-    func events(conversationId: String, limit: Int = 100, since: Date? = nil) async throws -> [[String: Any]] {
+    func events(
+        conversationId: String,
+        limit: Int = 100,
+        since: Date? = nil,
+        recent: Bool = false
+    ) async throws -> [[String: Any]] {
+        do {
+            return try await eventPage(
+                conversationId: conversationId,
+                limit: limit,
+                since: since,
+                recent: recent
+            )
+        } catch APIError.server(let status, _) where status == 422 && recent {
+            return try await eventPage(
+                conversationId: conversationId,
+                limit: limit,
+                since: since,
+                recent: false
+            )
+        }
+    }
+
+    private func eventPage(
+        conversationId: String,
+        limit: Int,
+        since: Date?,
+        recent: Bool
+    ) async throws -> [[String: Any]] {
         var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if recent && since == nil {
+            query.append(URLQueryItem(name: "sort_order", value: "TIMESTAMP_DESC"))
+        }
         if let since {
             query.append(URLQueryItem(name: "timestamp__gte", value: JSONCoding.serverTimestamp(since)))
         }

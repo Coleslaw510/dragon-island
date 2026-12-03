@@ -1,5 +1,8 @@
 import Foundation
 
+/// Builds the transcript. Only conversation messages are kept. Tool calls stay
+/// off the thread entirely; the "Working" row is the one status line, so the
+/// chat reads like a normal message thread.
 enum ChatTimelineBuilder {
     struct Output {
         let items: [TimelineItem]
@@ -13,81 +16,90 @@ enum ChatTimelineBuilder {
         canChat: Bool,
         isExecuting: Bool,
         turnStart: Date?,
-        durations: [String: TimeInterval]
+        durations: [String: TimeInterval],
+        lastSignal: Date = .distantPast,
+        now: Date = Date()
     ) -> Output {
         var items: [TimelineItem] = []
-        var actionIndex: [String: Int] = [:]
+        var lastReply: String?
+        // The server and the runtime socket each echo the user's line with a
+        // different id, so the second copy used to land after the reply. Drop a
+        // user line only when it repeats an earlier one within a few seconds.
+        var seenUser: [(key: String, at: Date)] = []
+
+        func append(id: String, role: String, text: String, timestamp: Date?, isPending: Bool) {
+            let body = text.trimmed
+            guard !body.isEmpty else { return }
+            if role == "user" {
+                let key = Self.normalized(body)
+                let at = timestamp ?? .distantPast
+                if seenUser.contains(where: { $0.key == key && abs($0.at.timeIntervalSince(at)) < 5 }) {
+                    return
+                }
+                seenUser.append((key, at))
+                lastReply = nil
+            } else {
+                if !isPending, body == lastReply { return }
+                lastReply = body
+            }
+            items.append(.message(MessageItem(
+                id: id,
+                role: role,
+                text: text,
+                timestamp: timestamp,
+                isPending: isPending,
+                duration: durations[id]
+            )))
+        }
 
         for event in orderedEvents {
             if event.isMessage, let text = event.text {
-                let role = event.role ?? event.source
-                items.append(.message(MessageItem(
+                append(
                     id: event.id,
-                    role: role,
+                    role: event.role ?? event.source,
                     text: text,
                     timestamp: event.timestamp,
-                    isPending: false,
-                    duration: durations[event.id]
-                )))
-                continue
-            }
-
-            if let errorText = event.errorText {
-                items.append(.error(ErrorItem(id: event.id, text: errorText)))
-                continue
-            }
-
-            if event.isAction {
-                let tool = ToolItem(
-                    id: event.id,
-                    toolName: event.toolName ?? "Tool",
-                    kind: event.toolKind ?? "",
-                    detail: event.detail ?? "",
-                    output: "",
-                    exitCode: nil,
-                    failed: false,
-                    isObservation: false,
-                    timestamp: event.timestamp
+                    isPending: false
                 )
-                let index = items.count
-                items.append(.tool(tool))
-                actionIndex[event.id] = index
-                if let callId = event.toolCallId {
-                    actionIndex["call:\(callId)"] = index
-                }
                 continue
             }
-
-            if event.isObservation {
-                let actionId = event.actionId ?? event.toolCallId
-                if let actionId,
-                   let index = actionIndex[actionId] ?? actionIndex["call:\(actionId)"],
-                   case .tool(var tool) = items[index] {
-                    tool.output = event.output ?? ""
-                    tool.exitCode = event.exitCode
-                    tool.failed = event.failed
-                    tool.isObservation = true
-                    items[index] = .tool(tool)
-                } else {
-                    items.append(.tool(ToolItem(
-                        id: event.id,
-                        toolName: event.toolName ?? "Result",
-                        kind: event.toolKind ?? "",
-                        detail: "",
-                        output: event.output ?? "",
-                        exitCode: event.exitCode,
-                        failed: event.failed,
-                        isObservation: true,
-                        timestamp: event.timestamp
-                    )))
-                }
-                continue
+            // A finish or message action is a chat reply, not machine work.
+            if event.isAction, let text = event.humanText {
+                append(
+                    id: "action-\(event.id)",
+                    role: "assistant",
+                    text: text,
+                    timestamp: event.timestamp,
+                    isPending: false
+                )
             }
-
         }
 
-        items.append(contentsOf: pending.map { .message($0) })
-        let working = working(items: items, pending: pending, canChat: canChat, isExecuting: isExecuting)
+        for message in pending {
+            append(
+                id: message.id,
+                role: message.role,
+                text: message.text,
+                timestamp: message.timestamp,
+                isPending: message.isPending
+            )
+        }
+
+        items.sort { lhs, rhs in
+            let left = time(of: lhs)
+            let right = time(of: rhs)
+            if left != right { return left < right }
+            return lhs.id < rhs.id
+        }
+
+        let working = working(
+            items: items,
+            pending: pending,
+            canChat: canChat,
+            isExecuting: isExecuting,
+            lastSignal: lastSignal,
+            now: now
+        )
         let start = currentTurnStart(items: items, pending: pending, canChat: canChat)
         return Output(items: items, isWorking: working, turnStart: start)
     }
@@ -111,19 +123,26 @@ enum ChatTimelineBuilder {
         items: [TimelineItem],
         pending: [MessageItem],
         canChat: Bool,
-        isExecuting: Bool
+        isExecuting: Bool,
+        lastSignal: Date,
+        now: Date
     ) -> Bool {
         guard canChat else { return false }
         if pending.contains(where: { $0.isPending }) { return true }
-        guard let last = items.last else { return isExecuting }
-        switch last {
-        case .message(let message):
-            return message.isUser && isExecuting
-        case .tool(let tool):
-            let name = "\(tool.kind) \(tool.toolName)".lowercased()
-            return isExecuting && !name.contains("finish")
-        case .error:
-            return false
-        }
+        guard isExecuting else { return false }
+        // A status stuck on "running" in an old chat must not pulse forever.
+        let newestMessage = items.compactMap { time(of: $0) }.max() ?? .distantPast
+        let newest = max(newestMessage, lastSignal)
+        if newest > .distantPast, now.timeIntervalSince(newest) > 900 { return false }
+        return true
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func time(of item: TimelineItem) -> Date {
+        guard case .message(let message) = item else { return .distantPast }
+        return message.timestamp ?? .distantPast
     }
 }
