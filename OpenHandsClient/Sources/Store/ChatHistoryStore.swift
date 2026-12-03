@@ -13,7 +13,9 @@ enum ChatHistoryStore {
               let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
             return []
         }
-        return entries.map { $0.message }
+        // Drop local-only bubbles saved by older builds; the server echoes the
+        // real copy and a stale local id would show the line twice.
+        return entries.map { $0.message }.filter { !$0.id.hasPrefix("pending-") }
     }
 
     static func save(_ messages: [MessageItem], for conversationId: String) {

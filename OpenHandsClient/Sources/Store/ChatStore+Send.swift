@@ -12,7 +12,9 @@ extension ChatStore {
             role: "user",
             text: display,
             timestamp: Date(),
-            isPending: true
+            isPending: true,
+            anchor: timeline.last?.id,
+            sentAfter: lastEventTimestamp
         )
         let previousStatus = conversation.executionStatus
         pending.append(placeholder)

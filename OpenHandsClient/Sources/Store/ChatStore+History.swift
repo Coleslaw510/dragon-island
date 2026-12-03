@@ -51,7 +51,11 @@ extension ChatStore {
             fresh[key(role: message.role, text: message.text), default: []]
                 .append(message.timestamp ?? .distantPast)
         }
-        var merged = items
+        // Cached rows are server messages, so they sort on one clock. Local
+        // rows keep their send anchor and are put back after the merge, so a
+        // cached row can never push the user's line below a reply.
+        let locals = items.filter { $0.isLocalMessage }
+        var merged = items.filter { !$0.isLocalMessage }
         var added = false
         for message in cachedHistory {
             let stamp = message.timestamp ?? .distantPast
@@ -65,7 +69,16 @@ extension ChatStore {
             added = true
         }
         guard added else { return items }
-        return merged.sorted(by: Self.chronological)
+        merged.sort(by: Self.chronological)
+        for local in locals {
+            ChatTimelineBuilder.place(
+                local,
+                anchor: local.localAnchor,
+                sentAfter: local.localSentAfter,
+                in: &merged
+            )
+        }
+        return merged
     }
 
     private static func chronological(_ lhs: TimelineItem, _ rhs: TimelineItem) -> Bool {
@@ -89,7 +102,8 @@ extension ChatStore {
     /// once. A poll that changes nothing skips the encode.
     func persistHistory() {
         let messages = timeline.compactMap { item -> MessageItem? in
-            guard item.isRealMessage, case .message(let message) = item else { return nil }
+            guard item.isRealMessage, case .message(let message) = item,
+                  !message.id.hasPrefix("pending-") else { return nil }
             return message
         }
         guard !messages.isEmpty, !sameMessages(messages, cachedHistory) else { return }

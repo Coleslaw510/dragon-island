@@ -8,48 +8,69 @@ struct ChatTimelineView: View {
     let forceScroll: Int
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ChatBanners(
-                        status: chat.conversation.status,
-                        retryCount: chat.retryCount,
-                        isLive: chat.isLive,
-                        errorMessage: chat.errorMessage,
-                        onResume: { Task { await chat.resume() } },
-                        onRetry: { Task { await chat.reload() } },
-                        onDismissError: { chat.errorMessage = nil }
-                    )
+        GeometryReader { outer in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ChatBanners(
+                            status: chat.conversation.status,
+                            retryCount: chat.retryCount,
+                            isLive: chat.isLive,
+                            errorMessage: chat.errorMessage,
+                            onResume: { Task { await chat.resume() } },
+                            onRetry: { Task { await chat.reload() } },
+                            onDismissError: { chat.errorMessage = nil }
+                        )
 
-                    emptyContent
+                        emptyContent
 
-                    ForEach(chat.timeline) { item in
-                        row(item).id(item.id)
+                        ForEach(chat.timeline) { item in
+                            row(item).id(item.id)
+                        }
+
+                        if chat.isWorking {
+                            ThinkingIndicator().id("working")
+                        }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("bottom")
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: BottomEdgeKey.self,
+                                        value: geo.frame(in: .named("chatScroll")).maxY
+                                    )
+                                }
+                            )
                     }
-
-                    if chat.isWorking {
-                        ThinkingIndicator().id("working")
-                    }
-
-                    Color.clear
-                        .frame(height: 1)
-                        .id("bottom")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .coordinateSpace(name: "chatScroll")
+                .defaultScrollAnchor(chat.timeline.isEmpty ? .top : .bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable { await chat.reload() }
+                .onPreferenceChange(BottomEdgeKey.self) { maxY in
+                    let pinned = maxY <= outer.size.height + 90
+                    if pinned != isPinnedToBottom { isPinnedToBottom = pinned }
+                }
+                .onChange(of: chat.timeline.last?.id) { _, _ in
+                    guard isPinnedToBottom else { return }
+                    scroll(proxy, animated: true)
+                }
+                .onChange(of: chat.isWorking) { _, _ in
+                    guard isPinnedToBottom else { return }
+                    scroll(proxy, animated: true)
+                }
+                .onChange(of: forceScroll) { _, _ in
+                    isPinnedToBottom = true
+                    scroll(proxy, animated: true)
+                }
+                .onChange(of: chat.isLoading) { _, loading in
+                    if !loading { scroll(proxy, animated: false) }
+                }
             }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable { await chat.reload() }
-            .onAppear { follow(proxy, animated: false) }
-            .onChange(of: chat.timeline.last?.id) { _, _ in follow(proxy, animated: true) }
-            .onChange(of: chat.timeline.count) { _, _ in follow(proxy, animated: true) }
-            .onChange(of: chat.isWorking) { _, _ in follow(proxy, animated: true) }
-            .onChange(of: chat.isLoading) { _, loading in
-                guard !loading else { return }
-                follow(proxy, animated: false)
-            }
-            .onChange(of: forceScroll) { _, _ in follow(proxy, animated: true) }
         }
     }
 
@@ -90,11 +111,7 @@ struct ChatTimelineView: View {
         }
     }
 
-    /// The thread follows new messages. Two passes because the first can run
-    /// before the lazy rows are laid out; without the second the newest bubble
-    /// can sit just below the fold.
-    private func follow(_ proxy: ScrollViewProxy, animated: Bool) {
-        isPinnedToBottom = true
+    private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         DispatchQueue.main.async {
             if animated {
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -104,8 +121,12 @@ struct ChatTimelineView: View {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            proxy.scrollTo("bottom", anchor: .bottom)
-        }
+    }
+}
+
+private struct BottomEdgeKey: PreferenceKey {
+    static var defaultValue: CGFloat = .greatestFiniteMagnitude
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }

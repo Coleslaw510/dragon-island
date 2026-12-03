@@ -221,6 +221,27 @@ enum TimelineItem: Identifiable, Equatable {
         guard case .message(let item) = self else { return false }
         return !item.isPending && !item.text.trimmed.isEmpty
     }
+
+    /// A bubble that exists only on this device until the server echoes it.
+    var isLocalMessage: Bool {
+        guard case .message(let item) = self else { return false }
+        return item.id.hasPrefix("pending-")
+    }
+
+    var localAnchor: String? {
+        guard case .message(let item) = self else { return nil }
+        return item.anchor
+    }
+
+    var localSentAfter: Date? {
+        guard case .message(let item) = self else { return nil }
+        return item.sentAfter
+    }
+
+    var isAssistantMessage: Bool {
+        guard case .message(let item) = self else { return false }
+        return !item.isUser
+    }
 }
 
 struct MessageItem: Identifiable, Equatable {
@@ -230,6 +251,12 @@ struct MessageItem: Identifiable, Equatable {
     let timestamp: Date?
     let isPending: Bool
     var duration: TimeInterval? = nil
+    /// Id of the bubble this local message was sent directly after. Keeps the
+    /// user's line above a reply even when the phone and server clocks differ.
+    var anchor: String? = nil
+    /// Newest server event time known when the message was sent. A reply older
+    /// than this belongs to an earlier turn and must not clear the local copy.
+    var sentAfter: Date? = nil
 
     var isUser: Bool { role == "user" }
 }

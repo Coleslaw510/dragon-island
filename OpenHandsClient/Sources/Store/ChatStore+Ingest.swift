@@ -7,6 +7,7 @@ extension ChatStore {
         var status = conversation.executionStatus
         var changed = false
         var pendingChanged = false
+        var replyTime: Date?
 
         for json in jsonItems {
             guard let event = RawEvent(json: json) else { continue }
@@ -26,12 +27,33 @@ extension ChatStore {
             }
             if event.isFinishAction || (event.isMessage && event.role == "assistant") {
                 status = "finished"
+                if replyTime == nil || event.timestamp > (replyTime ?? .distantPast) {
+                    replyTime = event.timestamp
+                }
             } else if event.source == "user" || event.isAction {
                 status = "running"
             }
             if event.timestamp > (lastEventTimestamp ?? .distantPast) {
                 lastEventTimestamp = event.timestamp
             }
+        }
+
+        // Once the agent answers, a delivered local line has done its job. Drop
+        // it only when the server also holds the echo, so a missing echo never
+        // makes the user's message vanish.
+        if let replyTime {
+            let before = pending.count
+            pending.removeAll { message in
+                guard !message.isPending else { return false }
+                let sentAfter = message.sentAfter
+                guard replyTime > (sentAfter ?? .distantPast) else { return false }
+                return ordered.contains { event in
+                    guard event.isMessage, (event.role ?? event.source) == "user" else { return false }
+                    guard let sentAfter else { return true }
+                    return event.timestamp > sentAfter
+                }
+            }
+            if pending.count != before { pendingChanged = true }
         }
 
         if status != conversation.executionStatus {
@@ -160,7 +182,10 @@ extension ChatStore {
             role: placeholder.role,
             text: placeholder.text,
             timestamp: placeholder.timestamp,
-            isPending: false
+            isPending: false,
+            duration: placeholder.duration,
+            anchor: placeholder.anchor,
+            sentAfter: placeholder.sentAfter
         )
         rebuild()
         persistHistory()

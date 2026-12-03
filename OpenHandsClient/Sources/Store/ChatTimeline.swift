@@ -23,9 +23,14 @@ enum ChatTimelineBuilder {
         var items: [TimelineItem] = []
         var lastReply: String?
         // The server and the runtime socket each echo the user's line with a
-        // different id, so the second copy used to land after the reply. Drop a
-        // user line only when it repeats an earlier one within a few seconds.
-        var seenUser: [(key: String, at: Date)] = []
+        // different id. A repeated line is dropped when it has no reply after
+        // it, so two echoes of one turn collapse without touching the next turn.
+        var seenUser: [(key: String, at: Date, index: Int)] = []
+
+        func isAssistant(_ item: TimelineItem) -> Bool {
+            if case .message(let message) = item { return !message.isUser }
+            return false
+        }
 
         func append(id: String, role: String, text: String, timestamp: Date?, isPending: Bool) {
             let body = text.trimmed
@@ -33,23 +38,35 @@ enum ChatTimelineBuilder {
             if role == "user" {
                 let key = Self.normalized(body)
                 let at = timestamp ?? .distantPast
-                if seenUser.contains(where: { $0.key == key && abs($0.at.timeIntervalSince(at)) < 5 }) {
-                    return
+                let echoed = seenUser.contains {
+                    $0.key == key && abs($0.at.timeIntervalSince(at)) < 60
                 }
-                seenUser.append((key, at))
+                let previous = seenUser.last
+                let repeatedTurn = previous?.key == key
+                    && !items[(previous?.index ?? 0)...].contains(where: isAssistant)
+                if echoed || repeatedTurn { return }
+                items.append(.message(MessageItem(
+                    id: id,
+                    role: role,
+                    text: text,
+                    timestamp: timestamp,
+                    isPending: isPending,
+                    duration: durations[id]
+                )))
+                seenUser.append((key, at, items.count - 1))
                 lastReply = nil
             } else {
                 if !isPending, body == lastReply { return }
                 lastReply = body
+                items.append(.message(MessageItem(
+                    id: id,
+                    role: role,
+                    text: text,
+                    timestamp: timestamp,
+                    isPending: isPending,
+                    duration: durations[id]
+                )))
             }
-            items.append(.message(MessageItem(
-                id: id,
-                role: role,
-                text: text,
-                timestamp: timestamp,
-                isPending: isPending,
-                duration: durations[id]
-            )))
         }
 
         for event in orderedEvents {
@@ -75,21 +92,18 @@ enum ChatTimelineBuilder {
             }
         }
 
+        // Local lines are placed where they were sent, not by wall clock. The
+        // anchor keeps a user bubble above a reply even when the device and
+        // server clocks disagree.
         for message in pending {
-            append(
-                id: message.id,
-                role: message.role,
-                text: message.text,
-                timestamp: message.timestamp,
-                isPending: message.isPending
-            )
-        }
-
-        items.sort { lhs, rhs in
-            let left = time(of: lhs)
-            let right = time(of: rhs)
-            if left != right { return left < right }
-            return lhs.id < rhs.id
+            let body = Self.normalized(message.text.trimmed)
+            guard !body.isEmpty else { continue }
+            let at = message.timestamp ?? .distantPast
+            if seenUser.contains(where: { $0.key == body && abs($0.at.timeIntervalSince(at)) < 60 }) {
+                continue
+            }
+            place(.message(message), anchor: message.anchor, sentAfter: message.sentAfter, in: &items)
+            seenUser.append((body, at, items.count - 1))
         }
 
         let working = working(
@@ -102,6 +116,26 @@ enum ChatTimelineBuilder {
         )
         let start = currentTurnStart(items: items, pending: pending, canChat: canChat)
         return Output(items: items, isWorking: working, turnStart: start)
+    }
+
+    /// Inserts a local line where it was sent. The anchor wins; when it is gone
+    /// the line goes before the first reply that arrived after it was sent.
+    static func place(
+        _ item: TimelineItem,
+        anchor: String?,
+        sentAfter: Date?,
+        in items: inout [TimelineItem]
+    ) {
+        if let anchor, let index = items.firstIndex(where: { $0.id == anchor }) {
+            items.insert(item, at: index + 1)
+            return
+        }
+        if let sentAfter,
+           let index = items.firstIndex(where: { $0.isAssistantMessage && time(of: $0) > sentAfter }) {
+            items.insert(item, at: index)
+            return
+        }
+        items.append(item)
     }
 
     /// The moment the latest user message was sent, if the agent is still
